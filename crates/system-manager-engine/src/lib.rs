@@ -107,6 +107,8 @@ pub struct NixOptions {
 pub struct NixBuildOptions {
     pub flake_uri: String,
     pub refresh: bool,
+    /// Pairs of (input_name, flake_url) passed as `nix ... --override-input <name> <url>`.
+    pub override_inputs: Vec<(String, String)>,
 }
 
 impl NixOptions {

@@ -99,8 +99,14 @@ fn find_flake_attr(
     let system = get_nix_system(nix_options)?;
 
     if let Some(attr) = attr {
-        let Some(full_uri) =
-            try_flake_attr(flake, attr, nix_options, &system, nix_build_options.refresh)?
+        let Some(full_uri) = try_flake_attr(
+            flake,
+            attr,
+            nix_options,
+            &system,
+            nix_build_options.refresh,
+            &nix_build_options.override_inputs,
+        )?
         else {
             anyhow::bail!(
                 "Explicitly provided flake URI does not point to a valid system-manager configuration: {flake}#{attr}"
@@ -119,6 +125,7 @@ fn find_flake_attr(
         nix_options,
         &system,
         nix_build_options.refresh,
+        &nix_build_options.override_inputs,
     )? {
         return Ok(full_uri);
     } else if let Some(full_uri) = try_flake_attr(
@@ -127,6 +134,7 @@ fn find_flake_attr(
         nix_options,
         &system,
         nix_build_options.refresh,
+        &nix_build_options.override_inputs,
     )? {
         return Ok(full_uri);
     };
@@ -152,11 +160,12 @@ fn try_flake_attr(
     nix_options: &NixOptions,
     system: &str,
     refresh: bool,
+    override_inputs: &[(String, String)],
 ) -> Result<Option<String>> {
     let try_flake_attr_impl = |attr: &str| {
         let full_uri = format!("{flake}#{FLAKE_ATTR}.{attr}");
         log::info!("Trying flake URI: {full_uri}...");
-        let status = try_nix_eval(flake, attr, nix_options, refresh)?;
+        let status = try_nix_eval(flake, attr, nix_options, refresh, override_inputs)?;
         if status {
             log::info!("Success, using {full_uri}");
             Ok(Some(full_uri))
@@ -197,6 +206,12 @@ fn parse_nix_build_output(output: String) -> Result<StorePath> {
     anyhow::bail!("Multiple build results were returned, we cannot handle that yet.")
 }
 
+fn apply_override_inputs(cmd: &mut process::Command, override_inputs: &[(String, String)]) {
+    for (name, url) in override_inputs {
+        cmd.arg("--override-input").arg(name).arg(url);
+    }
+}
+
 fn run_nix_build(
     nix_build_options: &NixBuildOptions,
     nix_options: &NixOptions,
@@ -208,6 +223,7 @@ fn run_nix_build(
     if nix_build_options.refresh {
         cmd.arg("--refresh");
     }
+    apply_override_inputs(&mut cmd, &nix_build_options.override_inputs);
 
     log::debug!("Running nix command: {cmd:?}");
 
@@ -220,7 +236,13 @@ fn run_nix_build(
     Ok(output)
 }
 
-fn try_nix_eval(flake: &str, attr: &str, nix_options: &NixOptions, refresh: bool) -> Result<bool> {
+fn try_nix_eval(
+    flake: &str,
+    attr: &str,
+    nix_options: &NixOptions,
+    refresh: bool,
+    override_inputs: &[(String, String)],
+) -> Result<bool> {
     let mut cmd = nix_cmd(nix_options);
     cmd.arg("eval")
         .arg(format!("{flake}#{FLAKE_ATTR}"))
@@ -230,6 +252,7 @@ fn try_nix_eval(flake: &str, attr: &str, nix_options: &NixOptions, refresh: bool
     if refresh {
         cmd.arg("--refresh");
     }
+    apply_override_inputs(&mut cmd, override_inputs);
 
     log::debug!("Running nix command: {cmd:?}");
 
@@ -281,10 +304,17 @@ mod tests {
     fn test_try_nix_eval() {
         let flake = "./test/rust/register";
         let nix_options = &NixOptions::new(vec![]);
+        let no_overrides: &[(String, String)] = &[];
 
-        assert!(try_nix_eval(flake, "identifier-key", nix_options, false).unwrap());
-        assert!(try_nix_eval(flake, "\"string.literal/key\"", nix_options, false).unwrap());
-        assert!(!try_nix_eval(flake, "_identifier-key", nix_options, false).unwrap());
-        assert!(!try_nix_eval(flake, "\"_string.literal/key\"", nix_options, false).unwrap());
+        assert!(try_nix_eval(flake, "identifier-key", nix_options, false, no_overrides).unwrap());
+        assert!(
+            try_nix_eval(flake, "\"string.literal/key\"", nix_options, false, no_overrides)
+                .unwrap()
+        );
+        assert!(!try_nix_eval(flake, "_identifier-key", nix_options, false, no_overrides).unwrap());
+        assert!(
+            !try_nix_eval(flake, "\"_string.literal/key\"", nix_options, false, no_overrides)
+                .unwrap()
+        );
     }
 }

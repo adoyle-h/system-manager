@@ -163,6 +163,18 @@ struct BuildArgs {
     #[arg(long, action)]
     /// Bypass the flake evaluation cache and fetch remote flakes fresh
     refresh: bool,
+
+    /// Override a flake input (can be repeated). Same semantics as `nix build --override-input`.
+    /// Example: --override-input runtime path:/home/user/xxx/runtime.nix
+    #[arg(long = "override-input", num_args = 2, value_names = ["INPUT_NAME", "FLAKE_URL"])]
+    override_input: Vec<String>,
+}
+
+/// Parse flat clap `num_args = 2` values into (name, url) pairs.
+fn parse_override_inputs(raw: &[String]) -> Vec<(String, String)> {
+    raw.chunks_exact(2)
+        .map(|chunk| (chunk[0].clone(), chunk[1].clone()))
+        .collect()
 }
 
 impl From<&BuildArgs> for NixBuildOptions {
@@ -170,6 +182,7 @@ impl From<&BuildArgs> for NixBuildOptions {
         Self {
             flake_uri: build_args.flake_uri.clone(),
             refresh: build_args.refresh,
+            override_inputs: parse_override_inputs(&build_args.override_input),
         }
     }
 }
@@ -206,6 +219,11 @@ struct StoreOrFlakeArgs {
     #[arg(long, action)]
     /// Bypass the flake evaluation cache and fetch remote flakes fresh
     refresh: bool,
+
+    /// Override a flake input (can be repeated). Same semantics as `nix build --override-input`.
+    /// Example: --override-input runtime path:/home/user/xxx/runtime.nix
+    #[arg(long = "override-input", num_args = 2, value_names = ["INPUT_NAME", "FLAKE_URL"])]
+    override_input: Vec<String>,
 }
 
 #[derive(clap::Subcommand, Debug)]
@@ -522,8 +540,13 @@ fn register(
                     maybe_flake_uri: Some(flake_uri),
                 },
             refresh,
+            override_input,
         } => {
-            let mut nix_build_options = NixBuildOptions { flake_uri, refresh };
+            let mut nix_build_options = NixBuildOptions {
+                flake_uri,
+                refresh,
+                override_inputs: parse_override_inputs(&override_input),
+            };
             let store_path = do_build(&mut nix_build_options, nix_options)?;
             copy_closure(&store_path, target_host, ssh_options)?;
             invoke_engine_register(&store_path, target_host, sudo_options, ssh_options, verbose)?;
@@ -539,6 +562,7 @@ fn register(
                     maybe_flake_uri: None,
                 },
             refresh: _,
+            override_input: _,
         } => {
             copy_closure(&store_path, target_host, ssh_options)?;
             invoke_engine_register(&store_path, target_host, sudo_options, ssh_options, verbose)?;
@@ -570,8 +594,13 @@ fn prepopulate(
                     maybe_flake_uri: Some(flake_uri),
                 },
             refresh,
+            override_input,
         } => {
-            let mut nix_build_options = NixBuildOptions { flake_uri, refresh };
+            let mut nix_build_options = NixBuildOptions {
+                flake_uri,
+                refresh,
+                override_inputs: parse_override_inputs(&override_input),
+            };
             let store_path = do_build(&mut nix_build_options, nix_options)?;
             copy_closure(&store_path, target_host, ssh_options)?;
             invoke_engine_register(&store_path, target_host, sudo_options, ssh_options, verbose)?;
@@ -592,6 +621,7 @@ fn prepopulate(
                     maybe_flake_uri: None,
                 },
             refresh: _,
+            override_input: _,
         } => {
             let store_path = StorePath::try_from(store_path_or_active_profile(maybe_store_path))?;
             copy_closure(&store_path, target_host, ssh_options)?;
@@ -1030,5 +1060,66 @@ mod tests {
             .expect("failed to parse args");
 
         assert!(args.ssh_options.is_empty());
+    }
+
+    #[test]
+    fn override_input_on_switch() {
+        let args = Args::try_parse_from([
+            "system-manager",
+            "switch",
+            "--flake",
+            ".#test",
+            "--override-input",
+            "runtime",
+            "path:/home/user/xxx/runtime.nix",
+        ])
+        .expect("failed to parse args");
+
+        match args.action {
+            Action::Switch { build_args, .. } => {
+                assert_eq!(
+                    build_args.override_input,
+                    vec!["runtime", "path:/home/user/xxx/runtime.nix"]
+                );
+                let opts = NixBuildOptions::from(&build_args);
+                assert_eq!(
+                    opts.override_inputs,
+                    vec![("runtime".to_string(), "path:/home/user/xxx/runtime.nix".to_string())]
+                );
+            }
+            _ => panic!("Expected Switch action"),
+        }
+    }
+
+    #[test]
+    fn override_input_multiple_on_build() {
+        let args = Args::try_parse_from([
+            "system-manager",
+            "build",
+            "--flake",
+            ".",
+            "--override-input",
+            "nixpkgs",
+            "github:NixOS/nixpkgs/nixos-unstable",
+            "--override-input",
+            "runtime",
+            "path:/tmp/runtime",
+        ])
+        .expect("failed to parse args");
+
+        match args.action {
+            Action::Build { build_args } => {
+                assert_eq!(
+                    build_args.override_input,
+                    vec![
+                        "nixpkgs",
+                        "github:NixOS/nixpkgs/nixos-unstable",
+                        "runtime",
+                        "path:/tmp/runtime",
+                    ]
+                );
+            }
+            _ => panic!("Expected Build action"),
+        }
     }
 }
